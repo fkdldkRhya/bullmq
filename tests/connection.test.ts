@@ -752,6 +752,59 @@ describe('RedisConnection', () => {
       );
     });
   });
+
+  describe('when closing while the initial connection is being retried', () => {
+    // Nothing listens on this port, so the client keeps reconnecting.
+    const failingPort = 59998;
+
+    async function expectNoUnhandledErrorOnClose(
+      create: (connection: RedisOptions) => QueueBase,
+    ): Promise<void> {
+      const unhandled: any[] = [];
+      const onUnhandled = (reason: any) => unhandled.push(reason);
+      process.on('unhandledRejection', onUnhandled);
+
+      try {
+        const instance = create({
+          host: '127.0.0.1',
+          port: failingPort,
+          maxRetriesPerRequest: null,
+          retryStrategy: () => 10,
+        });
+        instance.on('error', () => {});
+
+        // Close in the middle of a reconnection attempt: init() then rejects
+        // after close() has already removed the connection listeners.
+        const client = (instance as any).connection._client;
+        await new Promise<void>(resolve =>
+          client.once('reconnecting', () => client.once('connecting', resolve)),
+        );
+        await instance.close();
+        await new Promise(resolve => setTimeout(resolve, 200));
+      } finally {
+        process.removeListener('unhandledRejection', onUnhandled);
+      }
+
+      expect(unhandled).toHaveLength(0);
+    }
+
+    it('does not leak an unhandled rejection for a Queue', async () => {
+      await expectNoUnhandledErrorOnClose(
+        connection =>
+          new Queue('test-close-while-reconnecting', { connection }),
+      );
+    });
+
+    it('does not leak an unhandled rejection for a Worker', async () => {
+      await expectNoUnhandledErrorOnClose(
+        connection =>
+          new Worker('test-close-while-reconnecting', async () => {}, {
+            connection,
+            autorun: false,
+          }),
+      );
+    });
+  });
 });
 
 describe('connection', () => {
